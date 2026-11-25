@@ -1,0 +1,12 @@
+{
+  "name": "wechat-readonly",
+  "displayName": "WeChat Readonly",
+  "description": "Local-first, strictly read-only WeChat 4.x MCP server exposing all chats, messages, received files (PDF/DOCX/XLSX/PPTX/ZIP/code), V2/WXGF decoded images, offline SenseVoice voice transcription, favorites, official accounts, and moments directly to the agent.",
+  "version": "1.1.0",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "看看我微信最近有哪些未读消息和重要讨论",
+    "列出我微信最近收到的 PDF 和 Word 文档并帮我总结最新一份",
+    "搜索微信聊天记录里最近关于项目进度的讨论"
+  ]
+}

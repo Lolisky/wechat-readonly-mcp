@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Local WeChat secrets, decrypted caches, media & ASR models (NEVER commit!)
+all_keys.json
+media_keys.json
+db_cache/
+decoded_images/
+voice_cache/
+asr_models/
+*.db
+*.db-wal
+*.db-shm
+*.dat
+*.tar.bz2
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

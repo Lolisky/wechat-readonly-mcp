@@ -1,0 +1,19 @@
+# Core (SQLCipher 4 DB decryption + zstd compressed message rows)
+pycryptodome>=3.20.0
+zstandard>=0.22.0
+
+# Received document parsing (PDF / DOCX / XLSX / PPTX)
+PyMuPDF>=1.24.0
+pypdf>=4.0.0
+python-docx>=1.1.0
+openpyxl>=3.1.0
+python-pptx>=0.6.23
+
+# WeChat 4.x V2 & WXGF (HEVC) image decoding
+av>=12.0.0
+pillow>=10.0.0
+
+# Offline SILK v3 -> SenseVoiceSmall voice transcription (optional)
+silk-python>=0.2.9
+sherpa-onnx>=1.10.0
+numpy>=1.26.0
