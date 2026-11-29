@@ -186,7 +186,9 @@ def _tool_definitions() -> list[dict[str, Any]]:
             "title": "Decode WeChat Image (.dat -> jpg/png)",
             "description": (
                 "Resolve and decrypt WeChat .dat images (Legacy XOR, V1, V2, and WXGF/HEVC) by image_md5, "
-                "media_dat_path, or recent images in a chat into readable local image files inspectable via read_file."
+                "media_dat_path, or recent images in a chat into full-resolution local image files inspectable via read_file. "
+                "Automatically prefers highest-resolution local variants (_h.dat original HD > .dat standard > _t.dat thumbnail) "
+                "and reports pixel width/height and resolution_tier."
             ),
             "annotations": ro_annotations,
             "inputSchema": {
@@ -447,7 +449,7 @@ class WeChatMCPServer:
                 return ok({
                     "protocolVersion": ver,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "wechat-readonly", "version": "1.1.0"},
+                    "serverInfo": {"name": "wechat-readonly", "version": "1.1.1"},
                 })
             if method == "ping":
                 return ok({})

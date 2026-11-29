@@ -16,12 +16,14 @@ Instead of manually screenshotting, exporting files, or transcribing voice memos
 
 ---
 
-## Key Features (v1.1.0)
+## Key Features (v1.1.1)
 
 - **Real-time incremental SQLCipher 4 WAL sync**: Tracks `mtime` + WAL salts and incrementally patches only new WAL frames instead of re-decrypting huge `message_*.db` shards on every message.
-- **Automatic WeChat 4.2 V2 & `WXGF` (HEVC) image decryption**:
-  - Supports Legacy XOR, V1 AES, V2 AES+XOR, and Tencent's proprietary **`wxgf`** (HEVC-wrapped) image container.
-  - Derives per-account V2 image keys **100% offline** from `kvcomm` statistic filenames (zero memory scan needed, with read-only live fallback) and transcodes `WXGF` -> standard JPEG in memory via `PyAV` / `ffmpeg`.
+- **Automatic WeChat 4.2 V2 & `WXGF` (HEVC) full-resolution image decryption**:
+  - Supports Legacy XOR, V1 AES, V2 AES+XOR, and Tencent's proprietary **`wxgf`** (HEVC-wrapped) image container — **zero downsampling** (decodes full 1080p–4K/7K originals directly when present on disk).
+  - Automatically prefers the highest-resolution local variant (**`_h.dat` original HD > `.dat` standard > `_t.dat` thumbnail**) and returns `width`, `height`, `resolution_tier`, and `available_tiers`.
+  - Derives per-account V2 image keys **100% offline** from `kvcomm` statistic filenames (zero memory scan needed, with read-only live fallback) and transcodes `WXGF` -> standard JPEG (`quality=95`) in memory via `PyAV` / `ffmpeg`.
+  - *Tip*: WeChat PC only downloads standard/HD `.dat` files after you click to preview (or click "View Original") in WeChat; unread images only exist locally as `_t.dat` thumbnails (~200px). Also ensure `av` (PyAV) or `ffmpeg` is installed so `WXGF` HD images decode cleanly.
 - **100% offline SILK v3 voice-to-text transcription**:
   - Reads `SILK v3` voice blobs directly from `message/media_0.db`, decodes to 16 kHz PCM in memory (`silk-python`), and transcribes locally via `sherpa-onnx` + **`SenseVoiceSmall int8`** (`zh` / `en` / `ja` / `ko` / `yue` + punctuation).
   - Caches transcripts per `(chat_id, local_id)` locally so repeated reads are instantaneous and automatically inline into `wechat_get_messages`.

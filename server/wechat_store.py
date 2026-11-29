@@ -307,6 +307,43 @@ class WeChatReadonlyStore:
         except sqlite3.Error:
             return {}
 
+    @staticmethod
+    def _dat_base_stem_and_tier(name: str) -> tuple[str, int, str] | None:
+        if not name.lower().endswith(".dat"):
+            return None
+        stem = name[:-4]
+        lower = stem.lower()
+        if lower.endswith("_h"):
+            return stem[:-2], 3, "original_hd"
+        if lower.endswith("_t"):
+            return stem[:-2], 1, "thumbnail"
+        return stem, 2, "standard"
+
+    @classmethod
+    def _upgrade_to_best_dat_variant(cls, dat_path: Path) -> tuple[Path, list[str]]:
+        """Given any WeChat .dat variant (_t / plain / _h), prefer the highest-res sibling on disk."""
+        info = cls._dat_base_stem_and_tier(dat_path.name)
+        if not info:
+            return dat_path, []
+        base, _, _ = info
+        parent = dat_path.parent
+        candidates = (
+            (parent / f"{base}_h.dat", "original_hd"),
+            (parent / f"{base}.dat", "standard"),
+            (parent / f"{base}_t.dat", "thumbnail"),
+        )
+        best: Path | None = None
+        available: list[str] = []
+        for cand, label in candidates:
+            try:
+                if cand.is_file() and cand.stat().st_size > 0:
+                    available.append(label)
+                    if best is None:
+                        best = cand
+            except OSError:
+                continue
+        return (best or dat_path), available
+
     def _lookup_hardlink_image(self, md5_hex: str) -> Path | None:
         if not md5_hex:
             return None
@@ -314,23 +351,38 @@ class WeChatReadonlyStore:
         if not p:
             return None
         with closing(_ro_connect(p)) as conn:
-            row = conn.execute(
-                "SELECT file_name, dir1, dir2 FROM image_hardlink_info_v4 WHERE LOWER(md5)=LOWER(?) ORDER BY type ASC LIMIT 1",
+            rows = conn.execute(
+                "SELECT file_name, dir1, dir2, file_size FROM image_hardlink_info_v4 WHERE LOWER(md5)=LOWER(?) ORDER BY file_size DESC, type ASC",
                 (md5_hex,),
-            ).fetchone()
-            if not row:
+            ).fetchall()
+            if not rows:
                 return None
-            fname, dir1, dir2 = row
             d2i = self._load_dir2id(conn)
-            d1 = d2i.get(dir1, "")
-            d2 = d2i.get(dir2, "")
-            if d1 and d2:
+            best_score: tuple[int, int] | None = None
+            best_path: Path | None = None
+            for fname, dir1, dir2, _fsz in rows:
+                d1 = d2i.get(dir1, "")
+                d2 = d2i.get(dir2, "")
+                if not (d1 and d2):
+                    continue
                 # WeChat 4.x attach path: msg/attach/<md5(chat)>/<YYYY-MM>/Img/<fname>
                 for sub in ("Img", ""):
                     cand = self.attach_dir / d1 / d2 / sub / fname if sub else self.attach_dir / d1 / d2 / fname
-                    if cand.is_file():
-                        return cand
-        return None
+                    if not cand.is_file():
+                        continue
+                    upgraded, _ = self._upgrade_to_best_dat_variant(cand)
+                    info = self._dat_base_stem_and_tier(upgraded.name)
+                    rank = info[1] if info else 2
+                    try:
+                        sz = upgraded.stat().st_size
+                    except OSError:
+                        sz = 0
+                    score = (rank, sz)
+                    if best_score is None or score > best_score:
+                        best_score = score
+                        best_path = upgraded
+                    break
+            return best_path
 
     def _resolve_received_file(self, filename: str, create_time: int = 0) -> Path | None:
         if not filename or not self.file_dir.is_dir():
@@ -982,38 +1034,66 @@ class WeChatReadonlyStore:
         chat: str = "",
         limit: int = 5,
     ) -> dict[str, Any]:
-        """Resolve and decode one or more WeChat .dat images into readable image files."""
-        targets: list[Path] = []
+        """Resolve and decode WeChat .dat images, always preferring highest-resolution (_h.dat > .dat > _t.dat)."""
+        targets: list[tuple[Path, list[str]]] = []
         if dat_path:
-            targets.append(validate_allowed_path(Path(dat_path), self.allowed_file_roots()))
+            checked = validate_allowed_path(Path(dat_path), self.allowed_file_roots())
+            best, tiers = self._upgrade_to_best_dat_variant(checked)
+            targets.append((validate_allowed_path(best, self.allowed_file_roots()), tiers))
         elif md5:
             p = self._lookup_hardlink_image(md5)
             if not p:
                 raise ValueError(f"Image MD5 not found on disk: {md5}")
-            targets.append(p)
+            best, tiers = self._upgrade_to_best_dat_variant(p)
+            targets.append((best, tiers))
         elif chat:
             cid, cname = self._resolve_single_chat_id(chat)
-            # Find recent image files in msg/attach/<md5(chat_id)>
+            # Find recent unique images in msg/attach/<md5(chat_id)>, preferring _h.dat > .dat > _t.dat
             h = hashlib.md5(cid.encode("utf-8")).hexdigest()
             cdir = self.attach_dir / h
             if not cdir.is_dir():
                 return {"chat_id": cid, "name": cname, "count": 0, "images": []}
-            found: list[tuple[float, Path]] = []
+            # Group variants by (parent_dir, base_stem)
+            groups: dict[tuple[str, str], dict[str, Any]] = {}
             for root, _, files in os.walk(cdir):
                 for fn in files:
-                    if fn.endswith(".dat") and not fn.endswith("_t.dat") and not fn.endswith("_h.dat"):
-                        fp = Path(root) / fn
-                        try:
-                            found.append((fp.stat().st_mtime, fp))
-                        except OSError:
-                            pass
-            found.sort(key=lambda x: x[0], reverse=True)
-            targets = [x[1] for x in found[: max(1, min(limit, 8))]]
+                    info = self._dat_base_stem_and_tier(fn)
+                    if not info:
+                        continue
+                    base, rank, label = info
+                    fp = Path(root) / fn
+                    try:
+                        st = fp.stat()
+                    except OSError:
+                        continue
+                    if st.st_size <= 0:
+                        continue
+                    key = (root, base)
+                    grp = groups.get(key)
+                    if grp is None:
+                        groups[key] = {
+                            "best_rank": rank,
+                            "best_size": st.st_size,
+                            "best_path": fp,
+                            "mtime": st.st_mtime,
+                            "tiers": {rank: label},
+                        }
+                    else:
+                        grp["mtime"] = max(grp["mtime"], st.st_mtime)
+                        grp["tiers"][rank] = label
+                        if (rank, st.st_size) > (grp["best_rank"], grp["best_size"]):
+                            grp["best_rank"] = rank
+                            grp["best_size"] = st.st_size
+                            grp["best_path"] = fp
+            ordered = sorted(groups.values(), key=lambda g: g["mtime"], reverse=True)
+            for grp in ordered[: max(1, min(limit, 8))]:
+                tiers_sorted = [grp["tiers"][r] for r in sorted(grp["tiers"], reverse=True)]
+                targets.append((grp["best_path"], tiers_sorted))
         else:
             raise ValueError("Provide at least one of: md5, dat_path, or chat")
 
         results = []
-        for t in targets:
+        for t, tiers in targets:
             dec = decode_wechat_dat_image(
                 t,
                 self.cache_dir,
@@ -1022,6 +1102,8 @@ class WeChatReadonlyStore:
             )
             dec["source_dat"] = str(t)
             dec["modified"] = datetime.fromtimestamp(t.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+            if tiers:
+                dec["available_tiers"] = tiers
             results.append(dec)
         return {"count": len(results), "images": results}
 

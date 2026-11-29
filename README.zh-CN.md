@@ -16,9 +16,11 @@
 
 - **文字 + 富消息**：私聊、群聊、引用回复、合并转发（`<recordinfo>`）、链接卡片、小程序、全局关键词检索（自动兼容 `zstd` 压缩行）；
 - **全格式文档直读**：直接解析 `msg/file/` 下的 **PDF、DOCX（正文+表格）、XLSX（全工作表）、PPTX（正文+备注）、TXT/MD/JSON/CSV/HTML/源码**，以及 **ZIP 压缩包目录列举与内部文件直读**（自动修复 Windows 中文文件名 CP437 乱码）；
-- **自动解密微信 4.2 V2 图片 + `WXGF`（HEVC）转 JPG**：
-  - 完整支持 Legacy XOR、V1 AES、V2 AES+XOR，以及微信 4.2 广泛使用的腾讯私有 **`wxgf`（内嵌 H.265/HEVC 帧）**容器；
-  - 优先直接从 `%APPDATA%\Tencent\xwechat\net\kvcomm\key_*_*.statistic` **离线派生**每账号 V2 图片密钥（**无需扫内存**，仅在缺失时回退只读内存扫描），并通过 `PyAV`（失败回退 `ffmpeg`）在内存中将 `wxgf` 无损转为标准 `.jpg`，多模态 Agent 可直接 `read_file` 看图；
+- **自动解密微信 4.2 V2 图片 + `WXGF`（HEVC）原图无损转 JPG（v1.1.1 升级原图优先）**：
+  - 完整支持 Legacy XOR、V1 AES、V2 AES+XOR，以及微信 4.2 广泛使用的腾讯私有 **`wxgf`（内嵌 H.265/HEVC 帧）**容器，**零降采样**（实测可直出 1080p–4K/7K 原图分辨率）；
+  - 自动按清晰度档位提权（**`_h.dat` 原图 > `.dat` 标准大图 > `_t.dat` 缩略图**），并返回真实像素宽高（`width`/`height`）、`resolution_tier` 与可用档位；
+  - 优先直接从 `%APPDATA%\Tencent\xwechat\net\kvcomm\key_*_*.statistic` **离线派生**每账号 V2 图片密钥（**无需扫内存**，仅在缺失时回退只读内存扫描），并通过 `PyAV`（失败回退 `ffmpeg`）在内存中将 `wxgf` 高质量（`quality=95`）转为标准 `.jpg`，多模态 Agent 可直接 `read_file` 看图；
+  - *说明*：微信 PC 端默认只落盘未点开图片的 `_t.dat` 缩略图（约 200px），在微信里点开预览或点击“查看原图”后本地即有高清 `.dat` / `_h.dat`；同时请确保已安装 `av`（PyAV）或系统 `ffmpeg`，否则 WXGF 格式的高清图会因缺少 HEVC 解码器而无法解开。
 - **100% 本地离线 `SILK v3` 语音转文字**：
   - 从已解锁的 `message/media_0.db`（`VoiceInfo` 表）只读提取微信语音流；
   - `silk-python` 内存解码为 16 kHz PCM（自动兼容微信头字节 `0x02`，不落临时音频文件）；

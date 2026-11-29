@@ -623,7 +623,7 @@ def _decode_wxgf_to_jpeg(data: bytes) -> bytes | None:
                 if img.mode not in ("RGB", "L"):
                     img = img.convert("RGB")
                 buf = io.BytesIO()
-                img.save(buf, format="JPEG", quality=92)
+                img.save(buf, format="JPEG", quality=95)
                 return buf.getvalue()
         finally:
             container.close()
@@ -782,6 +782,43 @@ def scan_v2_image_key_from_weixin(sample_dat_bytes: bytes) -> tuple[str, int] | 
     return None
 
 
+def _image_resolution_tier(dat_path: Path) -> str:
+    stem = dat_path.stem.lower()
+    if stem.endswith("_h"):
+        return "original_hd"
+    if stem.endswith("_t"):
+        return "thumbnail"
+    return "standard"
+
+
+def _probe_image_dimensions(path: Path) -> tuple[int, int] | None:
+    try:
+        from PIL import Image
+
+        with Image.open(path) as im:
+            return int(im.width), int(im.height)
+    except Exception:
+        return None
+
+
+def _attach_decoded_image_meta(res: dict[str, Any], dat_path: Path, out_path: Path) -> dict[str, Any]:
+    tier = _image_resolution_tier(dat_path)
+    res["resolution_tier"] = tier
+    try:
+        res["size_bytes"] = out_path.stat().st_size
+    except OSError:
+        pass
+    dims = _probe_image_dimensions(out_path)
+    if dims:
+        res["width"], res["height"] = dims
+    if tier == "thumbnail":
+        res["note"] = (
+            "Decoded from WeChat local thumbnail (_t.dat). WeChat PC only downloads standard/HD "
+            "images after you click to preview or click 'View Original' in WeChat."
+        )
+    return res
+
+
 def decode_wechat_dat_image(
     dat_path: Path,
     cache_dir: Path,
@@ -793,24 +830,34 @@ def decode_wechat_dat_image(
     h = hashlib.md5(str(dat_path).encode("utf-8")).hexdigest()[:16]
     img_cache_dir = cache_dir / "decoded_images"
     img_cache_dir.mkdir(parents=True, exist_ok=True)
+    tier = _image_resolution_tier(dat_path)
 
     # Check if already decoded
     for ext in (".jpg", ".png", ".gif", ".webp"):
         cached = img_cache_dir / f"{h}{ext}"
         if cached.exists() and cached.stat().st_size > 0:
-            return {"ok": True, "path": str(cached), "format": ext, "cached": True}
+            return _attach_decoded_image_meta(
+                {"ok": True, "path": str(cached), "format": ext, "cached": True},
+                dat_path,
+                cached,
+            )
+
+    wxgf_failed = False
 
     def _save_final(img_bytes: bytes, raw_ext: str, mode: str) -> dict[str, Any] | None:
+        nonlocal wxgf_failed
         fin = _finalize_image_bytes(img_bytes, raw_ext)
         if not fin:
+            if raw_ext == ".wxgf":
+                wxgf_failed = True
             return None
         final_bytes, final_ext = fin
         out = img_cache_dir / f"{h}{final_ext}"
         out.write_bytes(final_bytes)
-        res = {"ok": True, "path": str(out), "format": final_ext, "mode": mode}
+        res: dict[str, Any] = {"ok": True, "path": str(out), "format": final_ext, "mode": mode}
         if raw_ext == ".wxgf":
             res["original_container"] = "wxgf"
-        return res
+        return _attach_decoded_image_meta(res, dat_path, out)
 
     # Already a plaintext image (or plaintext WXGF)?
     plain_ext = _detect_image_ext(raw)
@@ -874,9 +921,22 @@ def decode_wechat_dat_image(
                 saved = _save_final(res[0], res[1], "v2_aes_live")
                 if saved:
                     return saved
+        if wxgf_failed:
+            return {
+                "ok": False,
+                "mode": "wxgf_decoder_missing",
+                "original_container": "wxgf",
+                "resolution_tier": tier,
+                "source_dat": str(dat_path),
+                "hint": (
+                    "WeChat 4.x HD images use Tencent's WXGF (HEVC) container. "
+                    "Install PyAV (`pip install av pillow`) or ensure `ffmpeg` is on PATH to decode HD images."
+                ),
+            }
         return {
             "ok": False,
             "mode": "v2_aes_key_missing",
+            "resolution_tier": tier,
             "source_dat": str(dat_path),
             "hint": "Could not derive WeChat 4.2 V2 image AES key from kvcomm or Weixin.exe memory.",
         }
@@ -891,4 +951,17 @@ def decode_wechat_dat_image(
                 if saved:
                     return saved
 
-    return {"ok": False, "mode": "unknown", "source_dat": str(dat_path)}
+    if wxgf_failed:
+        return {
+            "ok": False,
+            "mode": "wxgf_decoder_missing",
+            "original_container": "wxgf",
+            "resolution_tier": tier,
+            "source_dat": str(dat_path),
+            "hint": (
+                "WeChat 4.x HD images use Tencent's WXGF (HEVC) container. "
+                "Install PyAV (`pip install av pillow`) or ensure `ffmpeg` is on PATH to decode HD images."
+            ),
+        }
+
+    return {"ok": False, "mode": "unknown", "resolution_tier": tier, "source_dat": str(dat_path)}

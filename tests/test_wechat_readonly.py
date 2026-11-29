@@ -91,6 +91,74 @@ class CryptoEngineTests(unittest.TestCase):
             res_v1 = ce.decode_wechat_dat_image(dat_v1, cache_dir, media_keys)
             self.assertTrue(res_v1["ok"])
             self.assertEqual(res_v1["format"], ".png")
+            self.assertEqual(res_v1["width"], 2)
+            self.assertEqual(res_v1["height"], 2)
+            self.assertEqual(res_v1["resolution_tier"], "standard")
+
+            # Missing WXGF decoder should return explicit diagnostic mode/hint
+            fake_wxgf = root / "bad_hd.dat"
+            fake_wxgf.write_bytes(ce.WXGF_MAGIC + b"\x00\x00\x00\x00not_hevc")
+            res_wxgf = ce.decode_wechat_dat_image(fake_wxgf, cache_dir, media_keys)
+            self.assertFalse(res_wxgf["ok"])
+            self.assertEqual(res_wxgf["mode"], "wxgf_decoder_missing")
+            self.assertIn("PyAV", res_wxgf["hint"])
+
+    def test_hd_image_variant_priority_and_chat_grouping(self) -> None:
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("Pillow not installed")
+
+        def _make_png(w: int, h: int) -> bytes:
+            b = io.BytesIO()
+            Image.new("RGB", (w, h), (40, 120, 220)).save(b, format="PNG")
+            return b.getvalue()
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            acct = root / "wxid_demo_abcd"
+            chat_id = "wxid_friend"
+            chash = hashlib.md5(chat_id.encode("utf-8")).hexdigest()
+            img_dir = acct / "msg" / "attach" / chash / "2026-11" / "Img"
+            img_dir.mkdir(parents=True)
+            (acct / "db_storage").mkdir(parents=True)
+
+            # Group 1: has _t (120x80), plain (640x480), and _h (1920x1080) -> MUST pick _h!
+            (img_dir / "img1_t.dat").write_bytes(_make_png(120, 80))
+            (img_dir / "img1.dat").write_bytes(_make_png(640, 480))
+            (img_dir / "img1_h.dat").write_bytes(_make_png(1920, 1080))
+            # Group 2: has ONLY _h (2000x1200) and _t (100x60) -> MUST pick _h!
+            (img_dir / "img2_t.dat").write_bytes(_make_png(100, 60))
+            (img_dir / "img2_h.dat").write_bytes(_make_png(2000, 1200))
+            # Group 3: has ONLY _t (160x90) -> falls back to _t with thumbnail note!
+            (img_dir / "img3_t.dat").write_bytes(_make_png(160, 90))
+
+            # Explicit staggered mtimes: img3 newest, img2 middle, img1 oldest
+            os.utime(img_dir / "img1_h.dat", (1700000100, 1700000100))
+            os.utime(img_dir / "img1.dat", (1700000100, 1700000100))
+            os.utime(img_dir / "img1_t.dat", (1700000100, 1700000100))
+            os.utime(img_dir / "img2_h.dat", (1700000200, 1700000200))
+            os.utime(img_dir / "img2_t.dat", (1700000200, 1700000200))
+            os.utime(img_dir / "img3_t.dat", (1700000300, 1700000300))
+
+            store = ws.WeChatReadonlyStore(data_dir=root / "state", account_dir=str(acct))
+            # 1) Passing _t.dat path directly auto-upgrades to _h.dat!
+            res_single = store.get_image(dat_path=str(img_dir / "img1_t.dat"))
+            self.assertEqual(res_single["count"], 1)
+            img_info = res_single["images"][0]
+            self.assertTrue(img_info["ok"])
+            self.assertEqual(img_info["resolution_tier"], "original_hd")
+            self.assertEqual((img_info["width"], img_info["height"]), (1920, 1080))
+            self.assertEqual(img_info["available_tiers"], ["original_hd", "standard", "thumbnail"])
+
+            # 2) Querying by chat groups duplicates & includes _h.dat and _t-only fallback in mtime order
+            res_chat = store.get_image(chat=chat_id, limit=5)
+            self.assertEqual(res_chat["count"], 3)
+            imgs = res_chat["images"]
+            self.assertEqual((imgs[0]["resolution_tier"], imgs[0]["width"]), ("thumbnail", 160))
+            self.assertIn("thumbnail", imgs[0]["note"])
+            self.assertEqual((imgs[1]["resolution_tier"], imgs[1]["width"]), ("original_hd", 2000))
+            self.assertEqual((imgs[2]["resolution_tier"], imgs[2]["width"]), ("original_hd", 1920))
 
 
 class FileReaderTests(unittest.TestCase):
@@ -159,7 +227,7 @@ class MCPProtocolTests(unittest.TestCase):
         srv = ms.WeChatMCPServer()
         init_resp = srv.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
         self.assertEqual(init_resp["result"]["serverInfo"]["name"], "wechat-readonly")
-        self.assertEqual(init_resp["result"]["serverInfo"]["version"], "1.1.0")
+        self.assertEqual(init_resp["result"]["serverInfo"]["version"], "1.1.1")
 
         tools_resp = srv.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         tools = tools_resp["result"]["tools"]
