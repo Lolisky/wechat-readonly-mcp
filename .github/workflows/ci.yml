@@ -1,0 +1,71 @@
+name: Cross-Platform CI (macOS & Windows)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: ${{ matrix.os }} (Python ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+        python-version: ["3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run unit & macOS/Windows compatibility test suite
+        run: python -m unittest discover -s tests -v
+
+      - name: Run macOS real-machine smoke checks
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/macos_setup_keys.py --check
+          python3 scripts/install.py --dry-run
+          python3 - <<'PY'
+          import os, sys, tempfile
+          from pathlib import Path
+
+          sys.path.insert(0, str(Path("server").resolve()))
+          import crypto_engine as ce
+          import mcp_server as ms
+
+          assert sys.platform == "darwin", f"Expected darwin, got {sys.platform}"
+          env = ce.check_macos_environment()
+          print("MACOS_ENV:", env)
+          assert env["platform"] == "darwin"
+          assert env["lldb_available"] is True, "Expected lldb available on macOS runner"
+
+          # Verify strict 0600 POSIX permission on saved passphrase
+          with tempfile.TemporaryDirectory() as td:
+              p = ce.save_macos_passphrase("a" * 64, Path(td))
+              mode = p.stat().st_mode & 0o777
+              assert mode == 0o600, f"Expected 0600, got {oct(mode)}"
+
+          # Verify MCP initialize + 15 read-only tools on real macOS
+          srv = ms.WeChatMCPServer()
+          init = srv.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+          assert init["result"]["serverInfo"]["version"] == "1.2.0"
+          tools = srv.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
+          assert len(tools["result"]["tools"]) == 15
+          print("MACOS_READONLY_SMOKE_OK")
+          PY
