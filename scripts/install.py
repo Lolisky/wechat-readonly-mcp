@@ -96,7 +96,7 @@ def install(
         if fp.is_file():
             shutil.copy2(fp, target / fname)
 
-    for dname in ("assets", "rules", "skills", "server"):
+    for dname in ("assets", "rules", "skills", "server", "scripts"):
         sdir = src / dname
         if sdir.is_dir():
             shutil.copytree(sdir, target / dname, ignore=_ignore_pycache, dirs_exist_ok=True)
@@ -120,9 +120,17 @@ def install(
 
     print("\nInstalled Antigravity plugin successfully!")
     print("Next steps:")
-    print("  1. Keep WeChat 4.x logged in on Windows.")
-    print("  2. Restart Antigravity (or toggle 'WeChat Readonly' in Plugins Manager).")
-    print("  3. Ask your agent directly: '看看微信最近有哪些未读消息或收到的文档'")
+    if sys.platform == "darwin":
+        print("  1. Grant Full Disk Access to Terminal / your MCP host if macOS restricts WeChat's sandbox folder.")
+        print("  2. Run the one-time macOS key helper:")
+        print(f"       {python_exe} {target / 'scripts' / 'macos_setup_keys.py'} --check")
+        print(f"       sudo {python_exe} {target / 'scripts' / 'macos_setup_keys.py'}")
+        print("  3. Restart Antigravity (or toggle 'WeChat Readonly' in Plugins Manager).")
+        print("  4. Ask your agent directly: '看看微信最近有哪些未读消息或收到的文档'")
+    else:
+        print("  1. Keep WeChat 4.x logged in on Windows.")
+        print("  2. Restart Antigravity (or toggle 'WeChat Readonly' in Plugins Manager).")
+        print("  3. Ask your agent directly: '看看微信最近有哪些未读消息或收到的文档'")
     print("\nFor Claude Code / Codex / Cursor generic MCP config:")
     print(
         json.dumps(

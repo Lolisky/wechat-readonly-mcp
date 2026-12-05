@@ -449,7 +449,7 @@ class WeChatMCPServer:
                 return ok({
                     "protocolVersion": ver,
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "wechat-readonly", "version": "1.1.1"},
+                    "serverInfo": {"name": "wechat-readonly", "version": "1.2.0"},
                 })
             if method == "ping":
                 return ok({})

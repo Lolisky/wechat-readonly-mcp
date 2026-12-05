@@ -1,6 +1,6 @@
 # Architecture & Security Design
 
-`wechat-readonly-mcp` is a **100% local, strictly read-only** MCP server (`stdio` JSON-RPC 2.0) and Antigravity plugin for **Windows WeChat 4.x** (tested on `4.2.0.53`).
+`wechat-readonly-mcp` is a **100% local, strictly read-only** MCP server (`stdio` JSON-RPC 2.0) and Antigravity plugin for **Windows & macOS WeChat 4.x**.
 
 ## System Dataflow
 
@@ -11,13 +11,13 @@ flowchart LR
 
     Store --> Cache["server/crypto_engine.py\nFastDBCache (mtime + WAL incremental patch)"]
     Cache -->|"Read-only copy & decrypt\nSQLite URI ?mode=ro"| DBs["WeChat 4.x db_storage/\nSQLCipher 4 DB + WAL"]
-    Cache -->|"On-demand refresh_keys\nOpenProcess(0x0410) ReadProcessMemory"| Proc["Weixin.exe\nConfig.Cipher (read-only)"]
+    Cache -->|"Windows: Config.Cipher (read-only)\nmacOS: cached PBKDF2 / one-time LLDB"| Proc["WeChat 4.x Key Pipeline\n(0600 local cache, non-root MCP)"]
 
     Store --> FileR["server/file_reader.py\nPDF/DOCX/XLSX/PPTX/ZIP/Code"]
     FileR -->|"Path root sandbox"| Files["msg/file/"]
 
     Store --> ImgDec["crypto_engine.py\nLegacy XOR / V1 / V2 kvcomm / WXGF->JPEG"]
-    ImgDec -->|"Offline key derivation"| KV["%APPDATA%/Tencent/xwechat/net/kvcomm"]
+    ImgDec -->|"Offline key derivation"| KV["Windows %APPDATA%/Tencent/xwechat\nmacOS WeChat Sandbox kvcomm"]
     ImgDec -->|"PyAV / ffmpeg"| ImgOut["decoded_images/*.jpg"]
 
     Store --> Voice["server/voice_engine.py\nSILK v3 -> 16kHz PCM -> SenseVoiceSmall int8"]

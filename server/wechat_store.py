@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import xml.etree.ElementTree as ET
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -21,6 +22,8 @@ from crypto_engine import (
     default_state_dir,
     discover_wechat_account_dir,
     extract_all_db_keys,
+    load_macos_passphrase,
+    strip_key_metadata,
 )
 from file_reader import read_local_file, validate_allowed_path
 from voice_engine import LocalVoiceTranscriber
@@ -189,19 +192,21 @@ class WeChatReadonlyStore:
     def _load_keys(self) -> dict[str, Any]:
         if self.keys_path.exists():
             try:
-                return json.loads(self.keys_path.read_text(encoding="utf-8"))
+                loaded = strip_key_metadata(json.loads(self.keys_path.read_text(encoding="utf-8")))
+                if loaded:
+                    return loaded
             except Exception:
                 pass
-        # Auto-extract on first startup if Weixin.exe is running
+        # Auto-extract on first startup (Windows live scan, or macOS cached/PBKDF2 derivation)
         try:
             res = extract_all_db_keys(self.db_dir, self.keys_path)
-            return res["keys"]
+            return strip_key_metadata(res["keys"])
         except Exception:
             return {}
 
     def refresh_keys(self) -> dict[str, Any]:
         res = extract_all_db_keys(self.db_dir, self.keys_path)
-        self.all_keys = res["keys"]
+        self.all_keys = strip_key_metadata(res["keys"])
         self.cache.update_keys(self.all_keys)
         self._contacts_cache = None
         return {
@@ -209,6 +214,7 @@ class WeChatReadonlyStore:
             "matched_dbs": res["matched"],
             "total_dbs": res["total"],
             "elapsed_sec": res["elapsed_sec"],
+            "source": res.get("source", ""),
         }
 
     def _infer_self_username(self) -> str:
@@ -1099,6 +1105,7 @@ class WeChatReadonlyStore:
                 self.cache_dir,
                 self.media_keys_path,
                 self_wxid=self._self_username,
+                account_dir=self.account_dir,
             )
             dec["source_dat"] = str(t)
             dec["modified"] = datetime.fromtimestamp(t.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
@@ -1413,9 +1420,10 @@ class WeChatReadonlyStore:
         file_count = sum(len(fs) for _, _, fs in os.walk(self.file_dir)) if self.file_dir.is_dir() else 0
         asr_info = self.voice_engine.is_ready()
         voice_db_ok = any(k.replace("\\", "/") == "message/media_0.db" for k in self.all_keys)
-        return {
+        status_out: dict[str, Any] = {
             "ok": bool(self.all_keys),
             "read_only": True,
+            "platform": sys.platform,
             "account_dir": str(self.account_dir),
             "databases_unlocked": len(self.all_keys),
             "message_shards": len(self._msg_db_keys()),
@@ -1427,3 +1435,16 @@ class WeChatReadonlyStore:
             "cached_voice_transcripts": self.voice_engine.cached_entry_count(),
             "refresh_result": refresh_info,
         }
+        if sys.platform == "darwin":
+            status_out["macos_passphrase_cached"] = load_macos_passphrase(self.state_dir) is not None
+        if not self.all_keys:
+            if sys.platform == "darwin":
+                status_out["hint"] = (
+                    "macOS WeChat 4.x keys not initialized yet. Run once in Terminal: "
+                    "`sudo python3 scripts/macos_setup_keys.py` (or `--check` first)."
+                )
+            else:
+                status_out["hint"] = (
+                    "Keep WeChat 4.x logged in and call `wechat_status(refresh_keys=true)` to unlock local DBs."
+                )
+        return status_out

@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**面向 Windows 微信 4.x（实测 4.2.0.53）的本地优先、严格只读 MCP 服务与 Antigravity 原生插件：让 AI Agent 无需手动截图或复制粘贴，直接实时读取微信会话、收到的各类文档（PDF/Office/ZIP/源码）、自动解密 V2/`WXGF` 图片、本地离线语音转文字（SenseVoiceSmall），以及收藏、公众号与朋友圈。**
+**面向 Windows 与 macOS（Apple Silicon / Intel）微信 4.x 的本地优先、严格只读 MCP 服务与 Antigravity 原生插件：让 AI Agent 无需手动截图或复制粘贴，直接实时读取微信会话、收到的各类文档（PDF/Office/ZIP/源码）、自动解密 V2/`WXGF` 图片、本地离线语音转文字（SenseVoiceSmall），以及收藏、公众号与朋友圈。**
 
 > **合规与隐私声明**：本项目仅限用于在个人本机上以严格只读方式检索**本人**的微信本地数据，提升日常工作与学习效率。全程 **100% 本地离线运行、零上传云端、零发消息能力、零客户端魔改、零 UI 自动化**。
 
@@ -19,7 +19,7 @@
 - **自动解密微信 4.2 V2 图片 + `WXGF`（HEVC）原图无损转 JPG（v1.1.1 升级原图优先）**：
   - 完整支持 Legacy XOR、V1 AES、V2 AES+XOR，以及微信 4.2 广泛使用的腾讯私有 **`wxgf`（内嵌 H.265/HEVC 帧）**容器，**零降采样**（实测可直出 1080p–4K/7K 原图分辨率）；
   - 自动按清晰度档位提权（**`_h.dat` 原图 > `.dat` 标准大图 > `_t.dat` 缩略图**），并返回真实像素宽高（`width`/`height`）、`resolution_tier` 与可用档位；
-  - 优先直接从 `%APPDATA%\Tencent\xwechat\net\kvcomm\key_*_*.statistic` **离线派生**每账号 V2 图片密钥（**无需扫内存**，仅在缺失时回退只读内存扫描），并通过 `PyAV`（失败回退 `ffmpeg`）在内存中将 `wxgf` 高质量（`quality=95`）转为标准 `.jpg`，多模态 Agent 可直接 `read_file` 看图；
+  - 优先直接从微信 `kvcomm` 目录（Windows `%APPDATA%\Tencent\xwechat\net\kvcomm\` 或 macOS 沙盒容器 `~/Library/Containers/com.tencent.xinWeChat/Data/`）的 `key_*_*.statistic` **离线派生**每账号 V2 图片密钥（**无需扫内存**，仅在 Windows 缺失时回退只读内存扫描），并通过 `PyAV`（失败回退 `ffmpeg`）在内存中将 `wxgf` 高质量（`quality=95`）转为标准 `.jpg`，多模态 Agent 可直接 `read_file` 看图；
   - *说明*：微信 PC 端默认只落盘未点开图片的 `_t.dat` 缩略图（约 200px），在微信里点开预览或点击“查看原图”后本地即有高清 `.dat` / `_h.dat`；同时请确保已安装 `av`（PyAV）或系统 `ffmpeg`，否则 WXGF 格式的高清图会因缺少 HEVC 解码器而无法解开。
 - **100% 本地离线 `SILK v3` 语音转文字**：
   - 从已解锁的 `message/media_0.db`（`VoiceInfo` 表）只读提取微信语音流；
@@ -51,26 +51,53 @@
 
 ---
 
-## 快速安装（Windows 微信 4.x）
+## 快速安装（Windows & macOS 微信 4.x）
 
-前置条件：**Windows 10/11**、**微信 4.x**（实测 `4.2.0.53`）、**Python 3.10+**。
+前置条件：**Windows 10/11** 或 **macOS（Apple Silicon / Intel）**、**微信 4.x**、**Python 3.10+**。
+
+### 平台支持一览（v1.2.0）
+
+| 能力 | Windows 微信 4.x | macOS 微信 4.x（Apple Silicon / Intel） |
+| :--- | :--- | :--- |
+| **数据目录自动发现** | `Documents/xwechat_files/<wxid>`（含 OneDrive 重定向） | `~/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/<wxid>` |
+| **数据库密钥解锁** | 零交互只读 `Config.Cipher` 扫描 | 首次 `scripts/macos_setup_keys.py`（4.0.x 内存扫描 / 4.1.10+ LLDB `CCKeyDerivationPBKDF` 抓 passphrase），**之后永久免 `sudo` PBKDF2 自动派生** |
+| **SQLCipher 4 WAL 实时同步** | 支持 | 支持 |
+| **文档直读 / V2 & WXGF 图片 / 离线语音** | 全部支持 | 全部支持（`kvcomm` 自动扫描 macOS 沙盒目录） |
 
 ### 方式一：一键安装为 Antigravity 原生插件（含自动触发规则 + Skill）
 
 ```bash
 git clone https://github.com/Sereneoned/wechat-readonly-mcp.git
+# 国内镜像：git clone https://gitee.com/Sereneoned/wechat-readonly-mcp.git
 cd wechat-readonly-mcp
-python scripts/install.py --install-deps --download-asr
+python3 scripts/install.py --install-deps --download-asr
 ```
 
 - `--install-deps`：自动安装 `requirements.txt` 中的解密、文档解析、图片解码与语音依赖；
 - `--download-asr`：自动从 `k2-fsa/sherpa-onnx` 官方 Release 下载约 160 MB 的 `SenseVoiceSmall int8` 离线语音模型到 `~/.wechat-readonly-mcp/asr_models/`（如不需要语音转写可省略此参数）；
-- 保持微信处于登录状态，重启 Antigravity 即可在**所有新老对话**中直接自然语言调用（例如：“看看微信里今天群里讨论了什么，顺便把发来的 PDF 和语音一起整理一下”）。
+- **Windows 用户**：保持微信处于登录状态，重启 Antigravity 即可在所有新老对话中直接自然语言调用；
+- **macOS 用户（首次需完成一次性密钥初始化，之后日常运行完全免 `sudo`）**：
+  1. 确保已安装 Xcode 命令行工具（`xcode-select --install`，提供 `lldb`），并在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」中勾选终端（若沙盒目录受限）；
+  2. 先做一次环境自检：
+     ```bash
+     python3 scripts/macos_setup_keys.py --check
+     ```
+  3. 若提示 `Hardened Runtime active`，对微信执行一次 ad-hoc 重签名，随后 **彻底退出（`Cmd+Q`）并重新打开微信**（每次微信自动更新后需重做一次）：
+     ```bash
+     sudo python3 scripts/macos_setup_keys.py --resign
+     ```
+  4. 执行一次性密钥捕获与派生（如是微信 4.1.10+，按终端提示在微信设置里“退出账号登录 → 重新扫码登录”一次即可命中 `CCKeyDerivationPBKDF`）：
+     ```bash
+     sudo python3 scripts/macos_setup_keys.py
+     ```
+     - 脚本会自动以 `0600` 权限把 passphrase 与 `all_keys.json` 归属修复回当前普通用户，并同步写入 `~/.wechat-readonly-mcp/` 与 Antigravity 插件目录，全程**绝不打印原始密钥**；
+     - 已用 `wcdb-key-tool` 提取过密钥的用户，也可免重签直接导入：`python3 scripts/macos_setup_keys.py --import-keys /path/to/all_keys.json`；
+     - 完成后，日常运行 MCP 与新增 `message_*.db` 分片均**无需再使用 `sudo` 或 LLDB**。
 
 卸载插件：
 
 ```bash
-python scripts/install.py --uninstall
+python3 scripts/install.py --uninstall
 ```
 
 ### 方式二：接入任意标准 MCP 客户端（Claude Code / Codex / Cursor）

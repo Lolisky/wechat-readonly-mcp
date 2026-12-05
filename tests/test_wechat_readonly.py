@@ -11,6 +11,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zipfile
 from pathlib import Path
 
@@ -227,7 +228,7 @@ class MCPProtocolTests(unittest.TestCase):
         srv = ms.WeChatMCPServer()
         init_resp = srv.handle_request({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
         self.assertEqual(init_resp["result"]["serverInfo"]["name"], "wechat-readonly")
-        self.assertEqual(init_resp["result"]["serverInfo"]["version"], "1.1.1")
+        self.assertEqual(init_resp["result"]["serverInfo"]["version"], "1.2.0")
 
         tools_resp = srv.handle_request({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}})
         tools = tools_resp["result"]["tools"]
@@ -255,6 +256,122 @@ class MCPProtocolTests(unittest.TestCase):
         msg2, framing2 = ms._read_stdio_message(buf2)
         self.assertEqual(framing2, "newline")
         self.assertEqual(msg2, payload)
+
+
+class MacOSSupportTests(unittest.TestCase):
+    def test_macos_sandbox_account_discovery(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = Path(td)
+            xroot = (
+                fake_home
+                / "Library"
+                / "Containers"
+                / "com.tencent.xinWeChat"
+                / "Data"
+                / "Documents"
+                / "xwechat_files"
+            )
+            older = xroot / "wxid_old_1111" / "db_storage" / "session"
+            newer = xroot / "wxid_new_2222" / "db_storage" / "session"
+            older.mkdir(parents=True)
+            newer.mkdir(parents=True)
+            (older / "session.db").write_bytes(b"\x00" * 64)
+            (newer / "session.db").write_bytes(b"\x00" * 64)
+            os.utime(older / "session.db", (1700000100, 1700000100))
+            os.utime(newer / "session.db", (1700000500, 1700000500))
+
+            with (
+                mock.patch.object(ce.sys, "platform", "darwin"),
+                mock.patch.object(ce, "_effective_user_home", return_value=fake_home),
+            ):
+                found = ce.discover_wechat_account_dir()
+                self.assertEqual(found, xroot / "wxid_new_2222")
+
+    def test_macos_lldb_passphrase_parser(self) -> None:
+        sample = (
+            "Process 1234 stopped\n"
+            "0x00010a200: 0x01 0x02 0x03 0x04 0x05 0x06 0x07 0x08 0x09 0x0a 0x0b 0x0c 0x0d 0x0e 0x0f 0x10\n"
+            "0x00010a210: 0x11 0x12 0x13 0x14 0x15 0x16 0x17 0x18 0x19 0x1a 0x1b 0x1c 0x1d 0x1e 0x1f 0x20\n"
+        )
+        parsed = ce.parse_lldb_passphrase(sample)
+        self.assertEqual(
+            parsed,
+            "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+        )
+        self.assertIsNone(ce.parse_lldb_passphrase("Process detached\n0x000100: 0xaa 0xbb\n"))
+
+    def test_macos_pbkdf2_passphrase_derivation_and_metadata_strip(self) -> None:
+        passphrase_bytes = bytes(range(10, 42))
+        passphrase_hex = passphrase_bytes.hex()
+        salt = b"mac-salt-0123456"
+        derived_enc_key = hashlib.pbkdf2_hmac("sha512", passphrase_bytes, salt, 256000, dklen=ce.KEY_SZ)
+        page1 = _make_encrypted_sqlcipher4_page1(derived_enc_key, salt, b"mac-sqlite-payload")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            db_dir = root / "db_storage"
+            (db_dir / "session").mkdir(parents=True)
+            (db_dir / "session" / "session.db").write_bytes(page1)
+            state_dir = root / "state"
+            keys_out = state_dir / "all_keys.json"
+
+            # Step 1: Derive from passphrase & persist both passphrase and all_keys.json
+            res1 = ce.extract_macos_db_keys(str(db_dir), keys_out, passphrase_hex=passphrase_hex)
+            self.assertEqual(res1["source"], "pbkdf2_passphrase")
+            self.assertEqual(res1["matched"], 1)
+            self.assertEqual(res1["keys"]["session/session.db"]["enc_key"], derived_enc_key.hex())
+
+            # Step 2: Second call hits cached_keys without needing root or PBKDF2
+            res2 = ce.extract_macos_db_keys(str(db_dir), keys_out)
+            self.assertEqual(res2["source"], "cached_keys")
+            self.assertEqual(res2["matched"], 1)
+
+            # Step 3: Add a new message shard -> automatically unlocks via saved passphrase (no sudo!)
+            salt2 = b"mac-salt-7890abc"
+            key2 = hashlib.pbkdf2_hmac("sha512", passphrase_bytes, salt2, 256000, dklen=ce.KEY_SZ)
+            (db_dir / "message").mkdir(parents=True)
+            (db_dir / "message" / "message_0.db").write_bytes(
+                _make_encrypted_sqlcipher4_page1(key2, salt2, b"shard-0")
+            )
+            res3 = ce.extract_macos_db_keys(str(db_dir), keys_out)
+            self.assertEqual(res3["source"], "pbkdf2_passphrase")
+            self.assertEqual(res3["matched"], 2)
+
+            # Metadata keys like `_db_dir` from wcdb-key-tool are cleanly stripped
+            stripped = ce.strip_key_metadata({"_db_dir": "/tmp/foo", "session/session.db": {"enc_key": derived_enc_key.hex()}})
+            self.assertNotIn("_db_dir", stripped)
+            self.assertIn("session/session.db", stripped)
+
+    def test_macos_kvcomm_v2_image_key_derivation(self) -> None:
+        try:
+            from PIL import Image
+
+            buf = io.BytesIO()
+            Image.new("RGB", (4, 4), (20, 180, 90)).save(buf, format="PNG")
+            png_bytes = buf.getvalue()
+        except ImportError:
+            self.skipTest("Pillow not installed")
+
+        code = 20261205
+        wxid = "wxid_macdemo"
+        aes_key = hashlib.md5(f"{code}{wxid}".encode("utf-8")).hexdigest()[:16].encode("ascii")
+        xor_k = code & 0xFF
+        pad_len = 16 - (len(png_bytes) % 16)
+        enc_aes = AES.new(aes_key, AES.MODE_ECB).encrypt(png_bytes + bytes([pad_len]) * pad_len)
+        v2_bytes = ce.V2_MAGIC + struct.pack("<II", len(png_bytes), 0) + b"\x00" + enc_aes
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            acct = root / f"{wxid}_abcd"
+            kv_dir = root / "kvcomm"
+            acct.mkdir(parents=True)
+            kv_dir.mkdir(parents=True)
+            (kv_dir / f"key_{code}_net.statistic").write_bytes(b"")
+
+            derived = ce.derive_v2_image_keys_from_kvcomm(wxid, v2_bytes, account_dir=acct)
+            self.assertIsNotNone(derived)
+            self.assertEqual(derived[0], aes_key.decode("ascii"))
+            self.assertEqual(derived[1], xor_k)
 
 
 if __name__ == "__main__":

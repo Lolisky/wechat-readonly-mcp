@@ -3,7 +3,7 @@
 This project builds on community research into WeChat 4.x local storage formats and open-source speech/media tooling. All implementations in `server/` are written as a standalone, strictly read-only local MCP server.
 
 ## Technical References & Upstream Inspirations
-- **wcdb-key-tool** (MIT License, CloudDreamAI / TANGandXUE): Reference for Windows WeChat 4.1+/4.2+ `com.Tencent.WCDB.Config.Cipher` read-only structure layout and SQLCipher 4 verification.
+- **wcdb-key-tool** (MIT License, CloudDreamAI / TANGandXUE): Reference for Windows WeChat 4.1+/4.2+ `com.Tencent.WCDB.Config.Cipher` read-only structure layout, macOS WeChat 4.x LLDB `CCKeyDerivationPBKDF` passphrase capture + PBKDF2-HMAC-SHA512 derivation, and SQLCipher 4 verification.
 - **wechat-local-agent-mcp** (MIT License): Reference for local-first read-only MCP safety framing and WeChat 4.x table structures.
 - **wechat-cli-plus** (Apache License 2.0): Reference for WeChat 4.x `kvcomm` offline V2 image key derivation and `WXGF` container parsing.
 

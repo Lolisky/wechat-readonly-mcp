@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-**A local-first, strictly read-only MCP server & Antigravity plugin for Windows WeChat 4.x — giving AI agents real-time access to chats, received documents (PDF/Office/ZIP/code), V2/WXGF decrypted images, offline SenseVoiceSmall voice transcription, favorites, official accounts, and moments without screenshots or copy-pasting.**
+**A local-first, strictly read-only MCP server & Antigravity plugin for Windows & macOS WeChat 4.x — giving AI agents real-time access to chats, received documents (PDF/Office/ZIP/code), V2/WXGF decrypted images, offline SenseVoiceSmall voice transcription, favorites, official accounts, and moments without screenshots or copy-pasting.**
 
 > **Disclaimer**: Intended strictly for reading **your own** local WeChat data on your own machine to assist personal productivity. Zero network upload, zero message sending, zero UI automation, zero client modification.
 
@@ -16,7 +16,12 @@ Instead of manually screenshotting, exporting files, or transcribing voice memos
 
 ---
 
-## Key Features (v1.1.1)
+## Key Features (v1.2.0 — Windows & macOS)
+
+- **Cross-platform WeChat 4.x support (Windows 10/11 + macOS Apple Silicon / Intel)**:
+  - **Windows**: auto-discovers `Documents/xwechat_files/<wxid>` and runs non-interactive read-only `Config.Cipher` scanning.
+  - **macOS**: auto-discovers `~/Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files/<wxid>`, provides a one-time helper (`scripts/macos_setup_keys.py`) supporting both 4.0.x Mach VM scan and 4.1.10+ LLDB `CCKeyDerivationPBKDF` passphrase capture (ARM64 & x86_64), and unlocks future reads & new `message_*.db` shards automatically via offline PBKDF2-HMAC-SHA512 **without `sudo`**.
+  - Interoperates seamlessly with existing `wcdb-key-tool` `all_keys.json` / passphrase exports (`--import-keys` / `--import-passphrase-file`).
 
 - **Real-time incremental SQLCipher 4 WAL sync**: Tracks `mtime` + WAL salts and incrementally patches only new WAL frames instead of re-decrypting huge `message_*.db` shards on every message.
 - **Automatic WeChat 4.2 V2 & `WXGF` (HEVC) full-resolution image decryption**:
@@ -56,21 +61,33 @@ Instead of manually screenshotting, exporting files, or transcribing voice memos
 
 ---
 
-## Quick Start (Windows WeChat 4.x)
+## Quick Start (Windows & macOS WeChat 4.x)
 
-Prerequisites: **Windows 10/11**, **WeChat 4.x** (tested on `4.2.0.53`), **Python 3.10+**.
+Prerequisites: **Windows 10/11** or **macOS (Apple Silicon / Intel)**, **WeChat 4.x**, **Python 3.10+**.
 
 ### Option 1: One-Click Antigravity Plugin Install
 
 ```bash
 git clone https://github.com/Sereneoned/wechat-readonly-mcp.git
 cd wechat-readonly-mcp
-python scripts/install.py --install-deps --download-asr
+python3 scripts/install.py --install-deps --download-asr
 ```
 
 - `--install-deps` installs Python dependencies from `requirements.txt`.
 - `--download-asr` downloads the ~160 MB offline `SenseVoiceSmall int8` model into `~/.wechat-readonly-mcp/asr_models/` (skip this flag if you don't need voice transcription).
-- Keep WeChat logged in, restart Antigravity, and ask naturally: *"Check my unread WeChat messages"* or *"Summarize the latest PDF received on WeChat"*.
+- **Windows**: Keep WeChat logged in, restart Antigravity, and ask naturally: *"Check my unread WeChat messages"* or *"Summarize the latest PDF received on WeChat"*.
+- **macOS (one-time key setup, then 100% non-root forever)**:
+  1. Ensure Xcode Command Line Tools (`xcode-select --install`) are installed and grant Terminal Full Disk Access if macOS restricts WeChat's sandbox container.
+  2. Check prerequisites: `python3 scripts/macos_setup_keys.py --check`
+  3. If Hardened Runtime is active, ad-hoc re-sign WeChat once and fully Quit (`Cmd+Q`) + reopen WeChat:
+     ```bash
+     sudo python3 scripts/macos_setup_keys.py --resign
+     ```
+  4. Run the one-time key extractor (writes `0600` files owned by your normal user, never prints raw keys):
+     ```bash
+     sudo python3 scripts/macos_setup_keys.py
+     ```
+     *(Already have `all_keys.json` from `wcdb-key-tool`? Import offline without `sudo`: `python3 scripts/macos_setup_keys.py --import-keys /path/to/all_keys.json`.)*
 
 ### Option 2: Generic MCP Client (Claude Code / Codex / Cursor)
 
