@@ -441,7 +441,10 @@ class MacOSSupportTests(unittest.TestCase):
             acct = container / "Documents" / "xwechat_files" / "lolisky_242f"
             acct.mkdir(parents=True)
 
-            with mock.patch.object(ce, "_effective_user_home", return_value=fake_home):
+            with (
+                mock.patch.object(ce.sys, "platform", "darwin"),
+                mock.patch.object(ce, "_effective_user_home", return_value=fake_home),
+            ):
                 roots = ce._kvcomm_search_roots(acct)
             searched = {r for r in roots if r.is_dir()}
             self.assertIn(container / "Documents" / "app_data" / "net" / "kvcomm", searched)
@@ -461,7 +464,10 @@ class MacOSSupportTests(unittest.TestCase):
             v2_bytes = ce.V2_MAGIC + struct.pack("<II", len(png_bytes), 0) + b"\x00" + AES.new(
                 aes_key, AES.MODE_ECB
             ).encrypt(png_bytes + bytes([pad_len]) * pad_len)
-            with mock.patch.object(ce, "_effective_user_home", return_value=fake_home):
+            with (
+                mock.patch.object(ce.sys, "platform", "darwin"),
+                mock.patch.object(ce, "_effective_user_home", return_value=fake_home),
+            ):
                 derived = ce.derive_v2_image_keys_from_kvcomm("lolisky_242f", v2_bytes, account_dir=acct)
             self.assertIsNotNone(derived)
             self.assertEqual(derived[0], aes_key.decode("ascii"))
