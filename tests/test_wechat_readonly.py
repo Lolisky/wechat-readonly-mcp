@@ -373,6 +373,99 @@ class MacOSSupportTests(unittest.TestCase):
             self.assertEqual(derived[0], aes_key.decode("ascii"))
             self.assertEqual(derived[1], xor_k)
 
+    def test_v2_png_with_nonzero_xor_tail_survives_wrong_xor_guess(self) -> None:
+        """Real-world macOS 4.2 layout: first 1 KB AES, rest XOR. The legacy JPEG-only trailer
+        heuristic guesses 0x1C for PNG and the half-decoded image used to be returned as-is."""
+        try:
+            from PIL import Image
+
+            # Needs to exceed the 1 KB AES head so there is a real XOR tail to guess from.
+            buf = io.BytesIO()
+            Image.effect_noise((160, 120), 80).convert("RGB").save(buf, format="PNG")
+            png_bytes = buf.getvalue()
+        except ImportError:
+            self.skipTest("Pillow not installed")
+        self.assertGreater(len(png_bytes), 4096)
+
+        code = 9785135
+        wxid = "lolisky"
+        aes_key = hashlib.md5(f"{code}{wxid}".encode("utf-8")).hexdigest()[:16].encode("ascii")
+        true_xor = code & 0xFF  # 0x2F
+        self.assertNotEqual(true_xor, 0x1C, "test must use a key the legacy heuristic would miss")
+
+        aes_part, xor_part = png_bytes[:1024], png_bytes[1024:]
+        pad_len = 16 - (len(aes_part) % 16)
+        enc_aes = AES.new(aes_key, AES.MODE_ECB).encrypt(aes_part + bytes([pad_len]) * pad_len)
+        v2_bytes = (
+            ce.V2_MAGIC
+            + struct.pack("<II", len(aes_part), len(xor_part))
+            + b"\x00"
+            + enc_aes
+            + bytes(b ^ true_xor for b in xor_part)
+        )
+
+        # (a) the trailer heuristic now recognizes PNG IEND
+        self.assertEqual(ce._guess_xor_key_from_dat(v2_bytes), true_xor)
+
+        # (b) even when the caller's preferred guess is wrong, the sweep finds the real key
+        hit = ce._decrypt_v4_dat_any_xor(v2_bytes, aes_key, 0x1C)
+        self.assertIsNotNone(hit)
+        img, ext, found_xor = hit
+        self.assertEqual((ext, found_xor), (".png", true_xor))
+        self.assertEqual(img, png_bytes)
+
+        # (c) end-to-end through decode_wechat_dat_image with a poisoned media_keys.json
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            dat = root / "pic_h.dat"
+            dat.write_bytes(v2_bytes)
+            mk = root / "media_keys.json"
+            mk.write_text(json.dumps({"v2_aes_key": aes_key.decode("ascii"), "v2_xor_key": 0x1C}))
+            res = ce.decode_wechat_dat_image(dat, root / "cache", mk, self_wxid=wxid, account_dir=root / wxid)
+            self.assertTrue(res["ok"], res)
+            self.assertEqual(res["mode"], "v2_aes")
+            self.assertEqual(Path(res["path"]).read_bytes(), png_bytes)
+            # the verified XOR key is persisted so the next call is single-shot
+            self.assertEqual(json.loads(mk.read_text())["v2_xor_key"], true_xor)
+
+    def test_macos_kvcomm_roots_cover_app_data(self) -> None:
+        """On macOS the live `key_<uin>_*_input.statistic` files live under
+        ~/Library/Containers/com.tencent.xinWeChat/Data/Documents/app_data/{net,ilink}/kvcomm,
+        NOT under xwechat_files. The original search roots missed them entirely."""
+        with tempfile.TemporaryDirectory() as td:
+            fake_home = Path(td)
+            container = fake_home / "Library" / "Containers" / "com.tencent.xinWeChat" / "Data"
+            for rel in ("Documents/app_data/net/kvcomm", "Documents/app_data/ilink/kvcomm"):
+                (container / rel).mkdir(parents=True)
+                (container / rel / "key_9785135_4066648080_1_0_0_3600_input.statistic").write_bytes(b"")
+            acct = container / "Documents" / "xwechat_files" / "lolisky_242f"
+            acct.mkdir(parents=True)
+
+            with mock.patch.object(ce, "_effective_user_home", return_value=fake_home):
+                roots = ce._kvcomm_search_roots(acct)
+            searched = {r for r in roots if r.is_dir()}
+            self.assertIn(container / "Documents" / "app_data" / "net" / "kvcomm", searched)
+            self.assertIn(container / "Documents" / "app_data" / "ilink" / "kvcomm", searched)
+
+            # and the derivation actually picks the code up from there
+            try:
+                from PIL import Image
+
+                buf = io.BytesIO()
+                Image.new("RGB", (4, 4), (1, 2, 3)).save(buf, format="PNG")
+                png_bytes = buf.getvalue()
+            except ImportError:
+                self.skipTest("Pillow not installed")
+            aes_key = hashlib.md5(b"9785135lolisky").hexdigest()[:16].encode("ascii")
+            pad_len = 16 - (len(png_bytes) % 16)
+            v2_bytes = ce.V2_MAGIC + struct.pack("<II", len(png_bytes), 0) + b"\x00" + AES.new(
+                aes_key, AES.MODE_ECB
+            ).encrypt(png_bytes + bytes([pad_len]) * pad_len)
+            with mock.patch.object(ce, "_effective_user_home", return_value=fake_home):
+                derived = ce.derive_v2_image_keys_from_kvcomm("lolisky_242f", v2_bytes, account_dir=acct)
+            self.assertIsNotNone(derived)
+            self.assertEqual(derived[0], aes_key.decode("ascii"))
+
 
 if __name__ == "__main__":
     unittest.main()

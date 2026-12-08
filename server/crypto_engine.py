@@ -1215,8 +1215,43 @@ def _decrypt_v4_dat(raw: bytes, aes_key: bytes, xor_key: int) -> tuple[bytes, st
     return None
 
 
+def _decrypt_v4_dat_any_xor(raw: bytes, aes_key: bytes, prefer_xor: int) -> tuple[bytes, str, int] | None:
+    """Like :func:`_decrypt_v4_dat`, but if ``prefer_xor`` yields no *valid* image, sweep the
+    remaining 255 single-byte XOR keys and return the first one whose output both has a
+    recognizable image header and passes :func:`_finalize_image_bytes` (Pillow ``verify`` /
+    WXGF→JPEG decode). The tail is at most a few hundred KB, so a full sweep is sub-millisecond
+    per candidate for PNG/JPEG.
+
+    Returns ``(img_bytes, ext, xor_key)`` or ``None``. Needed because the XOR key is
+    account/format dependent (observed: 0x1C on Windows JPEG, 0x2F on macOS 4.2 PNG) and the
+    trailer heuristic can be wrong when the tail is empty or padded.
+    """
+    order = list(dict.fromkeys([prefer_xor, 0x1C, 0x37, *range(256)]))
+    for xk in order:
+        res = _decrypt_v4_dat(raw, aes_key, xk)
+        if not res:
+            continue
+        img, ext = res
+        if _finalize_image_bytes(img, ext):
+            return img, ext, xk
+    return None
+
+
 def _guess_xor_key_from_dat(raw: bytes) -> int:
+    """Guess the single-byte XOR tail key from the expected trailer of the wrapped image.
+
+    The XOR-encrypted tail always ends with the image's own trailer: JPEG EOI (``FF D9``) or
+    PNG IEND CRC (``AE 42 60 82``). The legacy heuristic only knew about JPEG and silently
+    fell back to ``0x1C``, which corrupts every PNG on platforms where the real key differs.
+    Callers that need certainty should follow up with :func:`_decrypt_v4_dat_any_xor`.
+    """
+    if len(raw) >= 4:
+        # PNG: last 4 bytes are the IEND chunk CRC (AE 42 60 82)
+        png = {raw[-4 + i] ^ b for i, b in enumerate(b"\xae\x42\x60\x82")}
+        if len(png) == 1:
+            return png.pop()
     if len(raw) >= 2:
+        # JPEG: EOI marker FF D9
         k1 = raw[-2] ^ 0xFF
         k2 = raw[-1] ^ 0xD9
         if k1 == k2:
@@ -1230,14 +1265,33 @@ def _kvcomm_search_roots(account_dir: Path | None = None) -> list[Path]:
     if account_dir is not None:
         roots.extend([account_dir, account_dir.parent])
     if sys.platform == "darwin":
-        container = _effective_user_home() / "Library" / "Containers" / "com.tencent.xinWeChat" / "Data"
-        roots.extend(
-            [
-                container / "Documents" / "xwechat_files",
-                container / "Library" / "Application Support" / "com.tencent.xinWeChat",
-                container / "Library" / "Caches" / "com.tencent.xinWeChat",
-            ]
+        containers: list[Path] = []
+        # Prefer deriving the sandbox container from the account dir itself so this works
+        # regardless of $HOME (custom HOME, WECHAT_ACCOUNT_DIR override, sudo, ...).
+        # Layout: <container>/Data/Documents/xwechat_files/<wxid>
+        if account_dir is not None:
+            for anc in account_dir.resolve().parents:
+                if anc.name == "Data" and anc.parent.name == "com.tencent.xinWeChat":
+                    containers.append(anc)
+                    break
+        containers.append(
+            _effective_user_home() / "Library" / "Containers" / "com.tencent.xinWeChat" / "Data"
         )
+        for container in dict.fromkeys(containers):
+            app_data = container / "Documents" / "app_data"
+            roots.extend(
+                [
+                    container / "Documents" / "xwechat_files",
+                    container / "Library" / "Application Support" / "com.tencent.xinWeChat",
+                    container / "Library" / "Caches" / "com.tencent.xinWeChat",
+                    # WeChat 4.x on macOS keeps the live `key_<uin>_*_input.statistic` files
+                    # under app_data (net / ilink / roam), NOT under xwechat_files. Observed on 4.2.0.
+                    app_data / "net" / "kvcomm",
+                    app_data / "ilink" / "kvcomm",
+                    app_data / "roam" / "ilink" / "kvcomm",
+                    app_data,
+                ]
+            )
     else:
         appdata = os.environ.get("APPDATA", "")
         if appdata:
@@ -1292,9 +1346,12 @@ def derive_v2_image_keys_from_kvcomm(
             k16 = k_str.encode("ascii")
             dec0 = AES.new(k16, AES.MODE_ECB).decrypt(blk0)
             if _detect_image_ext(dec0):
-                res = _decrypt_v4_dat(sample_dat_bytes, k16, xk)
-                if res and _finalize_image_bytes(res[0], res[1]):
-                    return k_str, xk
+                # AES key confirmed by the decrypted header; the XOR tail key is normally
+                # `code & 0xFF` but fall back to a full sweep so a wrong guess never
+                # masks a valid AES hit (PNG/WXGF tails do not match the JPEG heuristic).
+                hit = _decrypt_v4_dat_any_xor(sample_dat_bytes, k16, xk)
+                if hit:
+                    return k_str, hit[2]
     return None
 
 
@@ -1410,6 +1467,23 @@ def decode_wechat_dat_image(
             res["original_container"] = "wxgf"
         return _attach_decoded_image_meta(res, dat_path, out)
 
+    def _try_v2(aes_key: bytes, prefer_xor: int, mode: str, source: str) -> dict[str, Any] | None:
+        """Decrypt a V2 .dat with a known AES key, brute-forcing the XOR tail key if the
+        preferred guess produces a corrupt image. Persists the verified pair so the next
+        call is a single-shot decrypt."""
+        hit = _decrypt_v4_dat_any_xor(raw, aes_key, prefer_xor)
+        if not hit:
+            return None
+        img_bytes, raw_ext, verified_xor = hit
+        saved = _save_final(img_bytes, raw_ext, mode)
+        if saved:
+            media_keys_path.parent.mkdir(parents=True, exist_ok=True)
+            media_keys_path.write_text(
+                json.dumps({"v2_aes_key": aes_key.decode("ascii"), "v2_xor_key": verified_xor, "source": source}, indent=2),
+                encoding="utf-8",
+            )
+        return saved
+
     # Already a plaintext image (or plaintext WXGF)?
     plain_ext = _detect_image_ext(raw)
     if plain_ext:
@@ -1439,39 +1513,23 @@ def decode_wechat_dat_image(
             except Exception:
                 pass
         if saved_key:
-            res = _decrypt_v4_dat(raw, saved_key.encode("ascii"), saved_xor)
-            if res:
-                saved = _save_final(res[0], res[1], "v2_aes")
-                if saved:
-                    return saved
+            saved = _try_v2(saved_key.encode("ascii"), saved_xor, "v2_aes", "cached")
+            if saved:
+                return saved
         # Step 1: Offline kvcomm derivation (fast, zero memory scan — Windows & macOS)
         derived = derive_v2_image_keys_from_kvcomm(self_wxid, raw, account_dir=account_dir)
         if derived:
             aes_k, xk = derived
-            media_keys_path.parent.mkdir(parents=True, exist_ok=True)
-            media_keys_path.write_text(
-                json.dumps({"v2_aes_key": aes_k, "v2_xor_key": xk, "source": "kvcomm"}, indent=2),
-                encoding="utf-8",
-            )
-            res = _decrypt_v4_dat(raw, aes_k.encode("ascii"), xk)
-            if res:
-                saved = _save_final(res[0], res[1], "v2_aes_kvcomm")
-                if saved:
-                    return saved
-        # Step 2: Fallback live scan from Weixin.exe
+            saved = _try_v2(aes_k.encode("ascii"), xk, "v2_aes_kvcomm", "kvcomm")
+            if saved:
+                return saved
+        # Step 2: Fallback live scan from Weixin.exe (Windows only)
         scanned = scan_v2_image_key_from_weixin(raw)
         if scanned:
             aes_k, xk = scanned
-            media_keys_path.parent.mkdir(parents=True, exist_ok=True)
-            media_keys_path.write_text(
-                json.dumps({"v2_aes_key": aes_k, "v2_xor_key": xk, "source": "memory"}, indent=2),
-                encoding="utf-8",
-            )
-            res = _decrypt_v4_dat(raw, aes_k.encode("ascii"), xk)
-            if res:
-                saved = _save_final(res[0], res[1], "v2_aes_live")
-                if saved:
-                    return saved
+            saved = _try_v2(aes_k.encode("ascii"), xk, "v2_aes_live", "memory")
+            if saved:
+                return saved
         if wxgf_failed:
             return {
                 "ok": False,

@@ -2,6 +2,10 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
+> **Fork note**: this is the `Lolisky` cross-platform hardening fork. V2 image decryption
+> failed out-of-the-box on real Macs (WeChat 4.2.0); see [FORK.md](FORK.md) for the three
+> root causes, fixes, and how to sync with upstream.
+
 **A local-first, strictly read-only MCP server & Antigravity plugin for Windows & macOS WeChat 4.x — giving AI agents real-time access to chats, received documents (PDF/Office/ZIP/code), V2/WXGF decrypted images, offline SenseVoiceSmall voice transcription, favorites, official accounts, and moments without screenshots or copy-pasting.**
 
 > **Disclaimer**: Intended strictly for reading **your own** local WeChat data on your own machine to assist personal productivity. Zero network upload, zero message sending, zero UI automation, zero client modification.
